@@ -1,6 +1,14 @@
 {
-  "name": "claude-mem-janitor",
-  "version": "0.1.0",
+  "name": "mem-janitor",
+  "version": "0.1.1",
   "description": "claude-mem 이 남기는 찌꺼기(끝나지 않은 세션 표시, 빈 관찰 폴더, 쌓이는 관찰 대화, 부모 잃은 mcp-server 프로세스)를 하루 한 번 정리한다",
-  "keywords": ["claude-mem", "cleanup", "maintenance"]
+  "keywords": [
+    "claude-mem",
+    "cleanup",
+    "maintenance"
+  ],
+  "author": {
+    "name": "RADCNS"
+  },
+  "license": "LicenseRef-Proprietary"
 }

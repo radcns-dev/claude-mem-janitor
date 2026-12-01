@@ -33,8 +33,10 @@ Claude Code 안에서:
 
 ```
 /plugin marketplace add /받은/경로/claude-mem-janitor
-/plugin install claude-mem-janitor@claude-mem-janitor
+/plugin install mem-janitor@mem-janitor
 ```
+
+플러그인과 마켓플레이스의 이름은 `mem-janitor` 입니다(`claude-` 로 시작하는 이름은 Anthropic 예약이라 쓸 수 없습니다). 저장소 폴더와 스크립트 이름은 `claude-mem-janitor` 그대로입니다.
 
 - Claude Code 를 새로 시작할 때 정리가 뒤에서 돕니다. 마지막 실행 뒤 24시간이 지났을 때만 돌기 때문에 하루 한 번입니다. 세션 시작을 늦추지 않고 화면에 아무것도 찍지 않습니다.
 - `/mem-cleanup` — 미리보기를 보여 주고, 확인하면 실행합니다. `/mem-cleanup apply` 는 묻지 않고 실행합니다.
@@ -95,3 +97,7 @@ bash tests/run-tests.sh
 ```
 
 임시 폴더를 HOME 으로 삼아 가짜 DB·폴더·파일·프로세스를 만들어 항목별로 확인합니다. 실제 `~/.claude-mem` 은 건드리지 않습니다.
+
+## 라이선스
+
+사내 전용입니다. `LICENSE` 참고.

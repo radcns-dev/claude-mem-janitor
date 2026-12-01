@@ -1,9 +1,12 @@
 {
-  "name": "claude-mem-janitor",
-  "owner": { "name": "local" },
+  "name": "mem-janitor",
+  "description": "claude-mem 정리 도구(mem-janitor) 사내 배포용 마켓플레이스",
+  "owner": {
+    "name": "RADCNS"
+  },
   "plugins": [
     {
-      "name": "claude-mem-janitor",
+      "name": "mem-janitor",
       "source": "./",
       "description": "claude-mem 정리 도구 — 하루 한 번 자동 정리와 /mem-cleanup 명령"
     }
