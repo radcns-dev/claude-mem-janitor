@@ -1,0 +1,11 @@
+{
+  "name": "claude-mem-janitor",
+  "owner": { "name": "local" },
+  "plugins": [
+    {
+      "name": "claude-mem-janitor",
+      "source": "./",
+      "description": "claude-mem 정리 도구 — 하루 한 번 자동 정리와 /mem-cleanup 명령"
+    }
+  ]
+}

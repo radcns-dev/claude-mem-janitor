@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# claude-mem-janitor — claude-mem(thedotmack) 이 남기는 찌꺼기를 정리한다.
+#
+#   claude-mem-janitor                 미리보기(아무것도 바꾸지 않는다 — 기본값)
+#   claude-mem-janitor --apply         실제로 정리한다
+#   claude-mem-janitor --only a,c      일부 항목만 (a=세션 b=빈 폴더 c=관찰 대화 d=고아 프로세스)
+#   claude-mem-janitor --if-due        마지막 실행 뒤 CMJ_INTERVAL_HOURS 가 지났을 때만 (--apply 와 함께 쓴다)
+#
+# 하는 일
+#   a) DB 를 백업한 뒤, 24시간 넘게 '진행 중'으로 남은 세션을 '완료'로 바꾼다. 관찰 내용은 건드리지 않는다.
+#   b) observer-sessions 아래의 빈 폴더를 지운다(최근 1일 것, 숨김 폴더, 지금 도는 관찰 세션의 폴더는 둔다).
+#   c) Claude Code 의 프로젝트 목록에 쌓이는 관찰 대화(*.jsonl) 가운데 7일 지난 것을 백업 폴더로 옮긴다.
+#   d) 부모(Claude 세션)가 사라진 claude-mem mcp-server.cjs 프로세스와 그 실행기만 끝낸다. 워커(worker-service)와 살아 있는 세션의 자식은 건드리지 않는다.
+#
+# 의존: bash, sqlite3, 표준 유닉스 도구(find·ps·date). 설정은 환경변수(README 참고).
+set -u
+
+# ── 설정 ──────────────────────────────────────────────────────────────────────
+HOME_DIR=${HOME:?HOME 이 없습니다}
+CONFIG_DIR=${CLAUDE_CONFIG_DIR:-$HOME_DIR/.claude}
+DATA_DIR=${CMJ_DATA_DIR:-${CLAUDE_MEM_DATA_DIR:-$HOME_DIR/.claude-mem}}
+DB=${CMJ_DB:-$DATA_DIR/claude-mem.db}
+OBSERVER_DIR=${CMJ_OBSERVER_DIR:-$DATA_DIR/observer-sessions}
+BACKUP_DIR=${CMJ_BACKUP_DIR:-$DATA_DIR/backups/janitor}
+LOG_FILE=${CMJ_LOG:-$DATA_DIR/logs/janitor.log}
+STATE_FILE=${CMJ_STATE_FILE:-$DATA_DIR/state/janitor-last-run}
+
+STALE_HOURS=${CMJ_STALE_HOURS:-24}            # a) 이 시간 넘게 '진행 중'이면 완료 처리
+BACKUP_KEEP=${CMJ_BACKUP_KEEP:-3}             # a) 이 도구가 만든 DB 백업을 몇 개 남길지
+EMPTY_DIR_DAYS=${CMJ_EMPTY_DIR_DAYS:-1}       # b) 이 날수보다 오래된 빈 폴더만 지운다
+TRANSCRIPT_DAYS=${CMJ_TRANSCRIPT_DAYS:-7}     # c) 이 날수보다 오래된 관찰 대화만 옮긴다
+INTERVAL_HOURS=${CMJ_INTERVAL_HOURS:-24}      # --if-due 의 간격
+# d) 끝낼 프로세스의 명령줄 조건(정규식). 둘 다 맞아야 하고, 제외 조건에 걸리면 건너뛴다.
+PROC_MATCH=${CMJ_PROC_MATCH:-claude-mem.*mcp-server\.cjs}
+PROC_EXTRA_MATCH=${CMJ_PROC_EXTRA_MATCH:-}
+PROC_EXCLUDE=${CMJ_PROC_EXCLUDE:-worker-service}
+
+# Claude Code 는 작업 폴더 경로의 글자·숫자가 아닌 것을 '-' 로 바꿔 프로젝트 폴더 이름을 만든다.
+mangle() { printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
+TRANSCRIPT_DIR=${CMJ_TRANSCRIPT_DIR:-$CONFIG_DIR/projects/$(mangle "$OBSERVER_DIR")}
+
+# ── 인자 ──────────────────────────────────────────────────────────────────────
+APPLY=0; ONLY="a,b,c,d"; IF_DUE=0; QUIET=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) APPLY=1 ;;
+    --dry-run) APPLY=0 ;;
+    --only) shift; ONLY=${1:?--only 뒤에 a,b,c,d 가운데 고르세요} ;;
+    --only=*) ONLY=${1#--only=} ;;
+    --if-due) IF_DUE=1 ;;
+    --quiet) QUIET=1 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "모르는 인자: $1 (--help 참고)" >&2; exit 2 ;;
+  esac
+  shift
+done
+case ",$ONLY," in *[!abcd,]*) echo "--only 는 a,b,c,d 만 받습니다: $ONLY" >&2; exit 2 ;; esac
+for n in "$STALE_HOURS" "$BACKUP_KEEP" "$EMPTY_DIR_DAYS" "$TRANSCRIPT_DAYS" "$INTERVAL_HOURS"; do
+  case "$n" in ''|*[!0-9]*) echo "설정값은 0 이상의 정수여야 합니다: '$n'" >&2; exit 2 ;; esac
+done
+want() { case ",$ONLY," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+NOW=$(date +%s)
+MODE=$([ "$APPLY" = 1 ] && echo "실행" || echo "미리보기")
+
+# ── 하루 한 번 제한 ───────────────────────────────────────────────────────────
+if [ "$IF_DUE" = 1 ] && [ -f "$STATE_FILE" ]; then
+  last=$(head -1 "$STATE_FILE" 2>/dev/null | tr -cd '0-9')
+  if [ -n "$last" ] && [ $((NOW - last)) -lt $((INTERVAL_HOURS * 3600)) ]; then
+    exit 0   # 아직 때가 아니다 — 조용히 끝낸다
+  fi
+fi
+
+# ── 로그 ──────────────────────────────────────────────────────────────────────
+if [ "$APPLY" = 1 ]; then mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null; fi
+say() {   # 화면(조용히 모드가 아니면)과, 실행 모드일 때 로그 파일
+  [ "$QUIET" = 1 ] || printf '%s\n' "$*"
+  if [ "$APPLY" = 1 ]; then printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG_FILE" 2>/dev/null; fi
+}
+ERRORS=0
+fail() { ERRORS=$((ERRORS + 1)); say "  ! $*"; }
+
+say "claude-mem-janitor [$MODE] — 자료 폴더 $DATA_DIR"
+
+# ── a) 오래 '진행 중'인 세션 ──────────────────────────────────────────────────
+clean_sessions() {
+  say "a) 오래 '진행 중'으로 남은 세션 (${STALE_HOURS}시간 초과)"
+  if [ ! -f "$DB" ]; then say "  - DB 가 없다: $DB (건너뜀)"; return; fi
+  if ! command -v sqlite3 >/dev/null 2>&1; then fail "sqlite3 명령이 없다 — 이 항목을 건너뛴다"; return; fi
+  local cols need missing=""
+  cols=$(sqlite3 -readonly "$DB" "SELECT group_concat(name, ',') FROM pragma_table_info('sdk_sessions');" 2>/dev/null)
+  for need in status started_at_epoch completed_at completed_at_epoch; do
+    case ",$cols," in *",$need,"*) ;; *) missing="$missing $need" ;; esac
+  done
+  if [ -n "$missing" ]; then fail "sdk_sessions 표의 모양이 다르다(없는 열:$missing) — claude-mem 버전이 다른 듯하다. 건너뛴다"; return; fi
+
+  local cutoff_ms=$(( (NOW - STALE_HOURS * 3600) * 1000 ))
+  local where="status = 'active' AND started_at_epoch < $cutoff_ms"
+  local count
+  count=$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM sdk_sessions WHERE $where;" 2>/dev/null)
+  case "$count" in ''|*[!0-9]*) fail "세션 수를 읽지 못했다(DB 가 잠겼거나 손상)"; return ;; esac
+  say "  - 대상 세션: ${count}건"
+  if [ "$count" = 0 ]; then say "  - 바꿀 것이 없어 백업도 만들지 않는다"; return; fi
+  if [ "$APPLY" != 1 ]; then
+    sqlite3 -readonly "$DB" "SELECT '    · #' || id || ' ' || project || ' 시작 ' || started_at FROM sdk_sessions WHERE $where ORDER BY started_at_epoch LIMIT 10;" 2>/dev/null \
+      | while IFS= read -r l; do say "$l"; done
+    [ "$count" -gt 10 ] && say "    · (그 밖 $((count - 10))건)"
+    say "  - [미리보기] 백업을 만들고 ${count}건을 '완료'로 바꿀 것이다"
+    return
+  fi
+
+  mkdir -p "$BACKUP_DIR" || { fail "백업 폴더를 만들 수 없다: $BACKUP_DIR"; return; }
+  local backup="$BACKUP_DIR/claude-mem-janitor-$(date '+%Y%m%d-%H%M%S').db"
+  if ! sqlite3 "$DB" ".timeout 15000" ".backup '$backup'" >/dev/null 2>&1 || [ ! -s "$backup" ]; then
+    rm -f "$backup" 2>/dev/null
+    fail "DB 백업에 실패했다 — 세션은 바꾸지 않는다"; return
+  fi
+  say "  - 백업: $backup"
+  local changed
+  changed=$(sqlite3 "$DB" ".timeout 15000" \
+    "UPDATE sdk_sessions SET status = 'completed', completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), completed_at_epoch = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE $where; SELECT changes();" 2>/dev/null)
+  case "$changed" in ''|*[!0-9]*) fail "세션을 바꾸지 못했다(DB 가 잠겼을 수 있다). 백업은 남아 있다"; return ;; esac
+  say "  - '완료'로 바꾼 세션: ${changed}건"
+
+  # 이 도구가 만든 백업만, 최근 것부터 BACKUP_KEEP 개를 남긴다. 다른 백업 파일은 건드리지 않는다.
+  local i=0 f
+  ls -1t "$BACKUP_DIR"/claude-mem-janitor-*.db 2>/dev/null | while IFS= read -r f; do
+    i=$((i + 1))
+    if [ "$i" -gt "$BACKUP_KEEP" ]; then rm -f -- "$f" && say "  - 오래된 백업 삭제: $(basename "$f")"; fi
+  done
+}
+
+# ── b) 빈 관찰 세션 폴더 ──────────────────────────────────────────────────────
+clean_empty_dirs() {
+  say "b) 빈 관찰 세션 폴더 (${EMPTY_DIR_DAYS}일 넘은 것)"
+  if [ ! -d "$OBSERVER_DIR" ]; then say "  - 폴더가 없다: $OBSERVER_DIR (건너뜀)"; return; fi
+  local n=0 d
+  while IFS= read -r d; do
+    [ -n "$d" ] || continue
+    case "$(basename "$d")" in .*) continue ;; esac                 # 숨김 폴더(.claude 등)는 claude-mem 의 것이라 둔다
+    if [ -f "$DATA_DIR/supervisor.json" ] && grep -Eq "\"sessionId\"[[:space:]]*:[[:space:]]*\"?$(basename "$d")\"?([,[:space:]}]|\$)" "$DATA_DIR/supervisor.json" 2>/dev/null; then
+      continue                                                      # 지금 돌고 있는 관찰 세션의 폴더는 둔다
+    fi
+    n=$((n + 1))
+    if [ "$APPLY" = 1 ]; then
+      rmdir -- "$d" 2>/dev/null && say "  - 삭제: $(basename "$d")" || fail "지우지 못했다: $d"
+    else
+      [ "$n" -le 10 ] && say "    · $(basename "$d")"
+    fi
+  done <<EOF
+$(find "$OBSERVER_DIR" -mindepth 1 -maxdepth 1 -type d -empty -mmin +$((EMPTY_DIR_DAYS * 1440)) 2>/dev/null | sort)
+EOF
+  [ "$APPLY" != 1 ] && [ "$n" -gt 10 ] && say "    · (그 밖 $((n - 10))개)"
+  say "  - $([ "$APPLY" = 1 ] && echo "지운 폴더" || echo "[미리보기] 지울 폴더"): ${n}개"
+}
+
+# ── c) 오래된 관찰 대화 ───────────────────────────────────────────────────────
+move_transcripts() {
+  say "c) 프로젝트 목록에 쌓인 관찰 대화 (${TRANSCRIPT_DAYS}일 넘은 *.jsonl)"
+  if [ ! -d "$TRANSCRIPT_DIR" ]; then say "  - 폴더가 없다: $TRANSCRIPT_DIR (건너뜀)"; return; fi
+  local dest="$BACKUP_DIR/observer-transcripts/$(date '+%Y%m%d')"
+  local n=0 f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1))
+    if [ "$APPLY" = 1 ]; then
+      mkdir -p "$dest" || { fail "옮길 폴더를 만들 수 없다: $dest"; return; }
+      mv -n -- "$f" "$dest/" 2>/dev/null && [ ! -e "$f" ] || fail "옮기지 못했다: $(basename "$f")"
+    else
+      [ "$n" -le 5 ] && say "    · $(basename "$f")"
+    fi
+  done <<EOF
+$(find "$TRANSCRIPT_DIR" -mindepth 1 -maxdepth 1 -type f -name '*.jsonl' -mmin +$((TRANSCRIPT_DAYS * 1440)) 2>/dev/null | sort)
+EOF
+  [ "$APPLY" != 1 ] && [ "$n" -gt 5 ] && say "    · (그 밖 $((n - 5))개)"
+  if [ "$APPLY" = 1 ]; then say "  - 옮긴 파일: ${n}개$([ "$n" -gt 0 ] && echo " → $dest")"
+  else say "  - [미리보기] 옮길 파일: ${n}개 → $dest"; fi
+}
+
+# ── d) 부모가 사라진 mcp-server 프로세스 ──────────────────────────────────────
+kill_orphans() {
+  say "d) 부모가 사라진 claude-mem mcp-server 프로세스"
+  # claude-mem 은 '실행기(node -e …) → mcp-server.cjs' 두 겹으로 뜬다. 세션이 죽으면 실행기의 부모가 1 이 되고
+  # mcp-server.cjs 의 부모는 여전히 실행기다. 그래서 조건에 맞는 프로세스끼리의 부모 사슬을 타고 올라가 1 에 닿는 것을 고아로 본다.
+  # 사슬 중간에 조건에 맞지 않는 살아 있는 부모(= Claude 세션)가 있으면 건드리지 않는다.
+  local list="" pid ppid cmd short
+  while read -r pid ppid cmd; do
+    [ -n "${pid:-}" ] || continue
+    printf '%s' "$cmd" | grep -Eq -- "$PROC_MATCH" || continue
+    if [ -n "$PROC_EXTRA_MATCH" ]; then printf '%s' "$cmd" | grep -Eq -- "$PROC_EXTRA_MATCH" || continue; fi
+    if [ -n "$PROC_EXCLUDE" ]; then printf '%s' "$cmd" | grep -Eq -- "$PROC_EXCLUDE" && continue; fi   # 워커는 절대 끝내지 않는다
+    [ "$pid" = "$$" ] && continue
+    list="$list$pid $ppid $(printf '%s' "$cmd" | tr '\n' ' ' | cut -c1-100)
+"
+  done <<EOF
+$(ps -axo pid=,ppid=,command= 2>/dev/null)
+EOF
+  parent_of() { printf '%s' "$list" | awk -v p="$1" '$1 == p { print $2; exit }'; }
+  is_orphan() {
+    local cur=$1 par hop=0
+    while [ "$hop" -lt 8 ]; do
+      par=$(parent_of "$cur")
+      [ -n "$par" ] || return 1          # 조건에 맞지 않는 부모가 살아 있다 = 세션의 자식
+      [ "$par" = 1 ] && return 0
+      cur=$par; hop=$((hop + 1))
+    done
+    return 1
+  }
+  local n=0
+  while read -r pid ppid short; do
+    [ -n "${pid:-}" ] || continue
+    is_orphan "$pid" || continue
+    n=$((n + 1))
+    if [ "$APPLY" = 1 ]; then
+      kill -TERM "$pid" 2>/dev/null && say "  - 종료 요청: pid $pid" || fail "끝내지 못했다: pid $pid"
+    else
+      say "    · pid $pid — $short"
+    fi
+  done <<EOF
+$list
+EOF
+  say "  - $([ "$APPLY" = 1 ] && echo "끝낸 프로세스" || echo "[미리보기] 끝낼 프로세스"): ${n}개"
+}
+
+want a && clean_sessions
+want b && clean_empty_dirs
+want c && move_transcripts
+want d && kill_orphans
+
+if [ "$APPLY" = 1 ]; then
+  mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null && printf '%s\n' "$NOW" > "$STATE_FILE" 2>/dev/null
+  say "끝 — 오류 ${ERRORS}건. 로그: $LOG_FILE"
+else
+  say "끝 — 미리보기라 아무것도 바꾸지 않았다. 실제로 하려면 --apply"
+fi
+[ "$ERRORS" = 0 ]

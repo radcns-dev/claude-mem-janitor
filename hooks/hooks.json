@@ -1,0 +1,17 @@
+{
+  "description": "claude-mem-janitor — 세션을 시작할 때 하루 한 번만 정리를 돌린다",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
