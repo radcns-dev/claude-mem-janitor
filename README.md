@@ -111,4 +111,4 @@ bash tests/run-tests.sh
 
 ## 라이선스
 
-사내 전용입니다. `LICENSE` 참고.
+MIT 입니다. `LICENSE` 참고.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 (2026-12-02)
+
+라이선스를 사내 전용에서 MIT 로 바꿨다.
+
 ## 0.2.0 (2026-12-02)
 
 플러그인 이름을 `mem-janitor` 에서 `radcns-mem-janitor` 으로 바꿨다. RADCNS 플러그인은 `radcns-<이름>` 으로 맞추기로 했다. 명령은 `/radcns-mem-janitor:mem-cleanup` 이 됐다.
