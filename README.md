@@ -29,7 +29,7 @@ bin/claude-mem-janitor --apply --only a,c    # 일부 항목만 (a b c d)
 
 ### 1) Claude Code 플러그인
 
-RADCNS 플러그인 목록(`radcns-dev`)으로 설치합니다. GitHub 조직 `radcns-dev` 에 접근할 수 있어야 합니다. Claude Code 안에서:
+RADCNS 플러그인 목록(`radcns-dev`)으로 설치합니다. 공개 저장소라 로그인 없이 받을 수 있습니다. Claude Code 안에서:
 
 ```
 /plugin marketplace add radcns-dev/marketplace
