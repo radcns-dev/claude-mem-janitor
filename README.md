@@ -1,4 +1,4 @@
-# claude-mem-janitor
+# claude-mem-janitor (플러그인 `radcns-mem-janitor`)
 
 [claude-mem](https://github.com/thedotmack/claude-mem)(Claude Code 기억 플러그인)을 오래 쓰면 쌓이는 찌꺼기를 하루 한 번 치우는 도구입니다. 기억(관찰 내용)은 건드리지 않습니다.
 
@@ -33,7 +33,7 @@ RADCNS 플러그인 목록(`radcns-dev`)으로 설치합니다. GitHub 조직 `r
 
 ```
 /plugin marketplace add radcns-dev/marketplace
-/plugin install mem-janitor@radcns-dev
+/plugin install radcns-mem-janitor@radcns-dev
 ```
 
 이 저장소를 직접 받아 고치면서 시험할 때는 받은 폴더를 그대로 등록합니다:
@@ -41,14 +41,17 @@ RADCNS 플러그인 목록(`radcns-dev`)으로 설치합니다. GitHub 조직 `r
 ```
 git clone https://github.com/radcns-dev/claude-mem-janitor.git      # 터미널에서
 /plugin marketplace add /받은/경로/claude-mem-janitor
-/plugin install mem-janitor@mem-janitor
+/plugin install radcns-mem-janitor@radcns-mem-janitor
 ```
 
-저장소 이름(`claude-mem-janitor`, https://github.com/radcns-dev/claude-mem-janitor)과 플러그인 이름(`mem-janitor`)이 다릅니다. `claude-` 로 시작하는 이름은 플러그인 예약어라 플러그인 이름으로는 쓸 수 없기 때문입니다. 저장소와 안의 스크립트 이름은 `claude-mem-janitor` 그대로입니다.
+저장소와 안의 스크립트 이름은 `claude-mem-janitor`, 플러그인 이름은 `radcns-mem-janitor` 입니다. RADCNS 플러그인은 `radcns-` 로 시작하게 맞췄고, `claude-` 로 시작하는 이름은 플러그인 예약어라 쓸 수도 없습니다.
 
+- claude-mem 을 쓰는 사람에게만 돕니다. claude-mem DB(`~/.claude-mem/claude-mem.db`)가 없으면 훅은 아무것도 하지 않고 폴더도 만들지 않습니다.
 - Claude Code 를 새로 시작할 때 정리가 뒤에서 돕니다. 마지막 실행 뒤 24시간이 지났을 때만 돌기 때문에 하루 한 번입니다. 세션 시작을 늦추지 않고 화면에 아무것도 찍지 않습니다.
-- `/mem-cleanup` — 미리보기를 보여 주고, 확인하면 실행합니다. `/mem-cleanup apply` 는 묻지 않고 실행합니다.
-- 자동 실행만 끄려면 환경변수 `CMJ_DISABLE=1`.
+- `/radcns-mem-janitor:mem-cleanup` — 미리보기를 보여 주고, 확인하면 실행합니다. `/radcns-mem-janitor:mem-cleanup apply` 는 묻지 않고 실행합니다.
+- 자동 실행만 끄려면 `~/.claude/settings.json` 의 `env` 에 `"CMJ_DISABLE": "1"` 을 넣습니다.
+
+이름이 바뀌었습니다(0.2.0). 전에는 `mem-janitor` 였고 명령은 `/mem-janitor:mem-cleanup` 이었습니다. 옛 것(`mem-janitor@radcns-dev` 또는 `mem-janitor@mem-janitor`)은 지우고 새 이름으로 설치합니다.
 
 ### 2) 설치 스크립트 (맥 launchd)
 
@@ -71,13 +74,13 @@ CMJ_HOUR=9 CMJ_MINUTE=0 ./install.sh  # 시각을 바꿔 등록
 | `CMJ_EMPTY_DIR_DAYS` | 1 | b) 이 날수보다 오래된 빈 폴더만 지움 |
 | `CMJ_TRANSCRIPT_DAYS` | 7 | c) 이 날수보다 오래된 관찰 대화만 옮김 |
 | `CMJ_INTERVAL_HOURS` | 24 | 플러그인 자동 실행 간격 |
-| `CMJ_DISABLE` | 0 | 1 이면 플러그인 자동 실행을 끔 |
+| `CMJ_DISABLE` | 0 | 1 이면 플러그인 자동 실행을 끔 (claude-mem DB 가 없으면 이 값과 상관없이 돌지 않음) |
 | `CMJ_DATA_DIR` | `~/.claude-mem` | claude-mem 자료 폴더 (`CLAUDE_MEM_DATA_DIR` 도 따릅니다) |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code 설정 폴더를 옮겨 쓰는 경우 |
 | `CMJ_BACKUP_DIR` | `~/.claude-mem/backups/janitor` | 백업이 놓이는 곳 |
 | `CMJ_LOG` | `~/.claude-mem/logs/janitor.log` | 로그 파일 |
 
-launchd 로 설치할 때는 `install.sh` 를 부르는 순간의 값이 등록 파일에 실립니다. 플러그인으로 쓸 때는 셸 설정(`~/.zshrc` 등)에 `export` 해 두세요.
+launchd 로 설치할 때는 `install.sh` 를 부르는 순간의 값이 등록 파일에 실립니다. 플러그인으로 쓸 때는 `~/.claude/settings.json` 의 `env` 나 셸 설정(`~/.zshrc` 등)에 넣어 두세요.
 
 ## 파일이 놓이는 곳
 

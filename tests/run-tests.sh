@@ -169,6 +169,11 @@ ok "훅이 뒤에서 정리를 돌렸다" "$(q "SELECT COUNT(*) FROM sdk_session
 setup
 CMJ_DISABLE=1 bash "$ROOT/hooks/session-start.sh"; sleep 1
 ok "CMJ_DISABLE=1 이면 훅이 돌지 않는다" "$(q "SELECT COUNT(*) FROM sdk_sessions WHERE status='active'")" 3
+# claude-mem 을 안 쓰는 사람: DB 가 없으면 훅이 아무 폴더도 만들지 않아야 한다
+rm -rf "$HOME"; mkdir -p "$HOME"
+out=$(bash "$ROOT/hooks/session-start.sh" 2>&1); rc=$?; sleep 1
+ok "DB 가 없으면 훅은 조용히 0 으로 끝난다" "$rc/$out" "0/"
+ok "DB 가 없으면 ~/.claude-mem 을 만들지 않는다" "$([ -e "$D" ] && echo 생김 || echo 없음)" 없음
 
 echo "8. 설치·제거 스크립트(launchctl 은 부르지 않고 파일만)"
 if [ "$(uname)" = Darwin ]; then

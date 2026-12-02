@@ -1,5 +1,5 @@
 {
-  "description": "claude-mem-janitor — 세션을 시작할 때 하루 한 번만 정리를 돌린다",
+  "description": "radcns-mem-janitor — claude-mem 을 쓰면 세션을 시작할 때 하루 한 번 정리를 돌린다",
   "hooks": {
     "SessionStart": [
       {
